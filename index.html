@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Flowchart + Venn Maker (Fixed Save/Load Logic)</title>
+
+<style>
+body { font-family: 'Segoe UI', Tahoma, sans-serif; margin: 0; overflow: hidden; }
+
+#toolbar {
+  padding: 8px;
+  background: #2c3e50;
+  color: white;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+  position: sticky;
+  top: 0;
+  z-index: 10000;
+}
+
+#toolbar button {
+  padding: 4px 10px;
+  cursor: pointer;
+  background: #34495e;
+  border: 1px solid #5d6d7e;
+  color: white;
+  border-radius: 3px;
+  font-size: 13px;
+}
+
+#toolbar button:hover { background: #5d6d7e; }
+
+#canvas {
+  position: relative;
+  width: 100vw;
+  height: calc(100vh - 45px);
+  background: #fdfdfd;
+  background-image: radial-gradient(#e0e0e0 0.5px, transparent 0.5px);
+  background-size: 15px 15px;
+  overflow: auto; 
+}
+
+svg { 
+  position: absolute; 
+  top: 0; 
+  left: 0; 
+  width: 5000px; 
+  height: 5000px; 
+  pointer-events: none; 
+  z-index: 0; 
+}
+
+.node.flow {
+  position: absolute;
+  min-width: 50px;
+  max-width: 200px; 
+  width: fit-content;
+  height: auto;
+  padding: 6px 12px;
+  background: #fff;
+  border: 1px solid #2196f3;
+  border-radius: 4px;
+  cursor: move;
+  text-align: center;
+  user-select: none;
+  box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+  z-index: 50; 
+  word-wrap: break-word;
+  box-sizing: border-box;
+  font-size: 13px;
+}
+
+.node.venn {
+  position: absolute;
+  border-radius: 50%;
+  cursor: move;
+  text-align: center;
+  user-select: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 15px; 
+  font-weight: bold;
+  font-size: 12px;
+  border: 1px solid rgba(0,0,0,0.1);
+  z-index: 10;
+}
+
+.resize-handle {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  bottom: 12px;
+  right: 12px;
+  border-radius: 50%;
+  cursor: se-resize;
+  background: rgba(0,0,0,0.3);
+}
+
+line { stroke: #7f8c8d; stroke-width: 2; pointer-events: auto; cursor: pointer; }
+line:hover { stroke: #e74c3c; stroke-width: 4; }
+
+path.intersection-path {
+  fill: rgba(0, 0, 0, 0.03);
+  stroke: rgba(0, 0, 0, 0.06);
+  stroke-dasharray: 3;
+  pointer-events: none; 
+}
+
+#context-menu {
+  position: fixed; 
+  background: #fff;
+  border: 1px solid #ccc;
+  box-shadow: 2px 2px 8px rgba(0,0,0,0.1);
+  display: none;
+  z-index: 20000;
+  min-width: 140px;
+}
+#context-menu div { padding: 8px 15px; cursor: pointer; font-size: 13px; color: #333; }
+#context-menu div:hover { background: #3498db; color: #fff; }
+
+#bulk-modal {
+  position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  background: white; border: 1px solid #ccc; padding: 20px; z-index: 30000;
+  box-shadow: 0 5px 15px rgba(0,0,0,0.3); display: none; border-radius: 8px;
+}
+#bulk-modal textarea { width: 300px; height: 200px; display: block; margin-bottom: 10px; font-family: inherit; }
+
+.instruction-hint {
+  position: fixed; bottom: 10px; right: 10px; font-size: 11px; color: #7f8c8d; background: rgba(255,255,255,0.8); padding: 5px; border-radius: 4px; z-index: 1000;
+}
+</style>
+</head>
+
+<body>
+
+<div id="toolbar">
+  <button onclick="addFlowNode()">+ Node</button>
+  <button onclick="addVennCircle()">+ Circle</button>
+  <button onclick="document.getElementById('bulk-modal').style.display='block'">Bulk Import</button>
+  <button onclick="saveJSON()">Save</button>
+  <input type="file" id="fileInput" style="display:none" accept=".json" onchange="loadJSON(event)">
+  <button onclick="document.getElementById('fileInput').click()">Load</button>
+  <button onclick="canvas.scrollTo({top: 0, behavior: 'smooth'})">Go to Top</button>
+</div>
+
+<div class="instruction-hint">Hold <b>ALT</b> while dragging a circle to move contained nodes.</div>
+
+<div id="bulk-modal">
+  <strong>Paste list from Excel:</strong>
+  <textarea id="bulk-input" placeholder="Paste names here..."></textarea>
+  <button onclick="processBulk()">Import Nodes</button>
+  <button onclick="document.getElementById('bulk-modal').style.display='none'">Cancel</button>
+</div>
+
+<div id="canvas">
+  <svg id="svg-layer">
+    <g id="connections-group"></g>
+    <g id="intersections-group"></g>
+  </svg>
+</div>
+
+<div id="context-menu">
+  <div onclick="bringToFront()">Bring to Front</div>
+  <div onclick="sendToBack()">Send to Back</div>
+  <div id="clear-conn-btn" onclick="clearNodeConnections()" style="border-top: 1px solid #eee;">Clear Connections</div>
+  <div onclick="deleteNode(selectedNode)" style="color:red; border-top: 1px solid #eee;">Delete Node</div>
+</div>
+
+<script>
+const canvas = document.getElementById("canvas");
+const connGroup = document.getElementById("connections-group");
+const intGroup = document.getElementById("intersections-group");
+const contextMenu = document.getElementById("context-menu");
+
+let selectedNode = null, nodeCount = 0, zCounter = 100;
+let nodes = new Map();
+let connections = [];
+let hasMoved = false; 
+
+let hueValue = 0; 
+function getNextUniqueColor() {
+  const color = `hsla(${hueValue}, 70%, 60%, 0.25)`;
+  hueValue = (hueValue + 137) % 360; 
+  return color;
+}
+
+window.addEventListener("click", (e) => {
+  if (!contextMenu.contains(e.target)) clearSelection();
+});
+
+function processBulk() {
+  const input = document.getElementById('bulk-input').value;
+  const names = input.split('\n').map(n => n.trim()).filter(n => n !== "");
+  let startX = 50, startY = 50;
+  names.forEach((name, index) => {
+    const x = startX + (index % 5) * 160;
+    const y = startY + Math.floor(index / 5) * 60;
+    addFlowNode(null, name, x, y);
+  });
+  document.getElementById('bulk-modal').style.display = 'none';
+  document.getElementById('bulk-input').value = '';
+}
+
+function addFlowNode(id, text, x=80, y=80, z) { createNode("flow", id, text, x, y, null, null, z); }
+function addVennCircle(id, text, x=120, y=120, size=180, color, z) { createNode("venn", id, text, x, y, size, color, z); }
+
+function createNode(type, id, text, x, y, size, color, z) {
+  // If id is provided (during load), we use it. Otherwise, generate a new one.
+  const nodeId = id || `n-${++nodeCount}`;
+  
+  const el = document.createElement("div");
+  el.className = `node ${type}`;
+  el.dataset.id = nodeId;
+  el.dataset.type = type;
+  el.textContent = text || (type === "flow" ? "Step " + nodeId.split('-')[1] : "Set");
+  
+  el.style.left = x + "px"; el.style.top = y + "px"; 
+  el.style.zIndex = z || (type === "flow" ? 50 : 10);
+
+  if (type === "venn") {
+    const bg = color || getNextUniqueColor();
+    el.style.width = size + "px"; el.style.height = size + "px";
+    el.style.background = bg; el.dataset.color = bg;
+    addResizeHandle(el);
+  }
+
+  makeDraggable(el);
+
+  el.onclick = e => {
+    e.stopPropagation();
+    if (hasMoved) return; 
+    if (type !== "flow") { selectNode(el); return; }
+    if (!selectedNode) {
+      selectNode(el);
+    } else if (selectedNode !== el && selectedNode.dataset.type === "flow") {
+      connectNodes(selectedNode, el);
+      clearSelection();
+    } else {
+      selectNode(el);
+    }
+  };
+
+  el.ondblclick = e => { 
+    e.stopPropagation(); 
+    const n = prompt("Name:", el.textContent); 
+    if(n !== null) { el.textContent = n; setTimeout(updateAll, 10); }
+  };
+
+  el.oncontextmenu = e => { 
+    e.preventDefault(); 
+    e.stopPropagation(); 
+    selectNode(el); 
+    document.getElementById('clear-conn-btn').style.display = type === "flow" ? "block" : "none";
+    showContextMenu(e.clientX, e.clientY); 
+  };
+  
+  canvas.appendChild(el);
+  nodes.set(nodeId, el);
+  updateAll();
+}
+
+function makeDraggable(el) {
+  el.onmousedown = e => {
+    if (e.target.className === "resize-handle") return;
+    hasMoved = false;
+    let startX = e.pageX, startY = e.pageY;
+    let iL = parseInt(el.style.left), iT = parseInt(el.style.top);
+    
+    let children = [];
+    if (el.dataset.type === "venn" && e.altKey) {
+      const vR = el.offsetWidth / 2, vCX = el.offsetLeft + vR, vCY = el.offsetTop + vR;
+      nodes.forEach(n => {
+        if (n.dataset.type === "flow") {
+          const dx = (n.offsetLeft + n.offsetWidth/2) - vCX, dy = (n.offsetTop + n.offsetHeight/2) - vCY;
+          if (Math.sqrt(dx*dx + dy*dy) < vR) children.push({n, ox: n.offsetLeft, oy: n.offsetTop});
+        }
+      });
+    }
+
+    document.onmousemove = e => {
+      const dx = e.pageX - startX;
+      const dy = e.pageY - startY;
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) hasMoved = true;
+      el.style.left = (iL + dx) + "px"; el.style.top = (iT + dy) + "px";
+      children.forEach(c => { c.n.style.left = (c.ox + dx) + "px"; c.n.style.top = (c.oy + dy) + "px"; });
+      updateAll();
+    };
+    document.onmouseup = () => document.onmousemove = null;
+  };
+}
+
+function addResizeHandle(node) {
+  const h = document.createElement("div"); h.className = "resize-handle";
+  node.appendChild(h);
+  h.onmousedown = e => {
+    e.stopPropagation();
+    let startX = e.clientX, startS = node.offsetWidth;
+    document.onmousemove = e => {
+      let s = Math.max(60, startS + (e.clientX - startX));
+      node.style.width = s + "px"; node.style.height = s + "px";
+      updateAll();
+    };
+    document.onmouseup = () => document.onmousemove = null;
+  };
+}
+
+function updateAll() {
+  connections.forEach(updateLine);
+  intGroup.innerHTML = "";
+  const vNodes = Array.from(nodes.values()).filter(n => n.dataset.type === "venn");
+  for (let i = 0; i < vNodes.length; i++) {
+    for (let j = i + 1; j < vNodes.length; j++) {
+      const n1 = vNodes[i], n2 = vNodes[j];
+      const r1 = n1.offsetWidth/2, x1 = n1.offsetLeft + r1, y1 = n1.offsetTop + r1;
+      const r2 = n2.offsetWidth/2, x2 = n2.offsetLeft + r2, y2 = n2.offsetTop + r2;
+      const d = Math.sqrt((x2-x1)**2 + (y2-y1)**2);
+      if (d < r1 + r2 && d > Math.abs(r1 - r2)) {
+        const pathData = getIntersectionPath(x1, y1, r1, x2, y2, r2, d);
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", pathData); path.setAttribute("class", "intersection-path");
+        intGroup.appendChild(path);
+      }
+    }
+  }
+}
+
+function updateLine(c) {
+  if(!c.a || !c.b) return;
+  c.line.setAttribute("x1", c.a.offsetLeft + c.a.offsetWidth / 2);
+  c.line.setAttribute("y1", c.a.offsetTop + c.a.offsetHeight / 2);
+  c.line.setAttribute("x2", c.b.offsetLeft + c.b.offsetWidth / 2);
+  c.line.setAttribute("y2", c.b.offsetTop + c.b.offsetHeight / 2);
+}
+
+function connectNodes(a, b) {
+  if (!a || !b || connections.some(c => (c.a === a && c.b === b) || (c.a === b && c.b === a))) return;
+  const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+  connGroup.appendChild(line);
+  const c = {a, b, line};
+  connections.push(c);
+  line.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); removeConnection(c); };
+  updateLine(c);
+}
+
+function removeConnection(c) {
+  if (c.line && c.line.parentNode) c.line.parentNode.removeChild(c.line);
+  connections = connections.filter(x => x !== c);
+}
+
+function clearNodeConnections() {
+  if (!selectedNode) return;
+  const toRemove = connections.filter(c => c.a === selectedNode || c.b === selectedNode);
+  toRemove.forEach(removeConnection);
+  clearSelection();
+}
+
+function getIntersectionPath(x1, y1, r1, x2, y2, r2, d) {
+  const a = (r1*r1 - r2*r2 + d*d) / (2*d);
+  const h = Math.sqrt(Math.max(0, r1*r1 - a*a));
+  const x0 = x1 + a*(x2-x1)/d, y0 = y1 + a*(y2-y1)/d;
+  const rx = -(y2-y1)*(h/d), ry = (x2-x1)*(h/d);
+  return `M ${x0+rx} ${y0+ry} A ${r1} ${r1} 0 0 1 ${x0-rx} ${y0-ry} A ${r2} ${r2} 0 0 1 ${x0+rx} ${y0+ry} Z`;
+}
+
+function selectNode(n) { clearSelection(); selectedNode = n; n.style.outline = "2px solid #3498db"; }
+function clearSelection() { if(selectedNode) selectedNode.style.outline = "none"; selectedNode = null; contextMenu.style.display = "none"; }
+
+function showContextMenu(x,y) { 
+  contextMenu.style.display = "block"; 
+  contextMenu.style.left = x + "px"; 
+  contextMenu.style.top = y + "px"; 
+}
+
+function bringToFront() { 
+  if(selectedNode) { zCounter += 5; selectedNode.style.zIndex = zCounter; }
+}
+function sendToBack() { 
+  if(selectedNode) { selectedNode.style.zIndex = 1; }
+}
+
+function deleteNode(n) {
+  if(!n) return;
+  const toRemove = connections.filter(c => c.a === n || c.b === n);
+  toRemove.forEach(removeConnection);
+  nodes.delete(n.dataset.id); n.remove(); clearSelection(); updateAll();
+}
+
+document.addEventListener("keydown", e => { if(e.key === "Delete" && selectedNode) deleteNode(selectedNode); });
+
+function saveJSON() {
+  const data = { nodes: [], connections: [] };
+  nodes.forEach(n => {
+    const o = { id: n.dataset.id, type: n.dataset.type, text: n.textContent, x: parseInt(n.style.left), y: parseInt(n.style.top), z: parseInt(n.style.zIndex) };
+    if(n.dataset.type === "venn") { o.size = n.offsetWidth; o.color = n.dataset.color; }
+    data.nodes.push(o);
+  });
+  connections.forEach(c => data.connections.push({from: c.a.dataset.id, to: c.b.dataset.id}));
+  const blob = new Blob([JSON.stringify(data)], {type: "application/json"});
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "diagram.json"; a.click();
+}
+
+function loadJSON(e) {
+  const f = e.target.files[0]; if(!f) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const d = JSON.parse(reader.result);
+      
+      // 1. Clear current state completely
+      nodes.forEach(n => n.remove());
+      nodes.clear();
+      connGroup.innerHTML = "";
+      intGroup.innerHTML = "";
+      connections = [];
+      
+      // 2. Sync the nodeCount to prevent ID collisions on new nodes
+      let maxIdNum = 0;
+      d.nodes.forEach(n => {
+        const idParts = n.id.split('-');
+        if(idParts.length > 1) {
+          const num = parseInt(idParts[1]);
+          if(!isNaN(num)) maxIdNum = Math.max(maxIdNum, num);
+        }
+      });
+      nodeCount = maxIdNum;
+
+      // 3. Recreate nodes
+      d.nodes.forEach(n => {
+        if(n.type === "flow") {
+          addFlowNode(n.id, n.text, n.x, n.y, n.z);
+        } else {
+          addVennCircle(n.id, n.text, n.x, n.y, n.size, n.color, n.z);
+        }
+      });
+
+      // 4. Recreate connections
+      d.connections.forEach(c => {
+        const source = nodes.get(c.from);
+        const target = nodes.get(c.to);
+        if(source && target) connectNodes(source, target);
+      });
+      
+      updateAll();
+      e.target.value = ""; // Clear file input
+    } catch (err) {
+      alert("Error loading file. Make sure it's a valid diagram JSON.");
+      console.error(err);
+    }
+  };
+  reader.readAsText(f);
+}
+</script>
+</body>
+</html>
